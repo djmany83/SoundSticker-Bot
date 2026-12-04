@@ -25,6 +25,8 @@ services:
       STICKER_PACK_NAME: ${STICKER_PACK_NAME:-SoundSticker Bot}
       STICKER_AUTHOR_NAME: ${STICKER_AUTHOR_NAME:-SoundSticker}
       SOUND_STICKER_PROTOCOL_MODE: ${SOUND_STICKER_PROTOCOL_MODE:-native_proto}
+      FFMPEG_PATH: ffmpeg
+      FFPROBE_PATH: ffprobe
     volumes:
       # Sesión persistente de WhatsApp (se conserva entre redeploys en Dokploy)
       - whatsapp_auth:/app/auth_info
