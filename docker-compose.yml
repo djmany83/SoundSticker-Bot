@@ -1,0 +1,32 @@
+services:
+  soundsticker-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: whatsapp-soundsticker-bot
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      AUTH_DIR: /app/auth_info
+      TEMP_DIR: /app/tmp
+    volumes:
+      # Sesión persistente de WhatsApp (no se pierde al reiniciar o reconstruir)
+      - whatsapp_auth:/app/auth_info
+      # Directorio temporal efímero en RAM/disco para conversiones FFmpeg
+      - type: tmpfs
+        target: /app/tmp
+        tmpfs:
+          size: 268435456 # 256 MB
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  whatsapp_auth:
+    name: soundsticker_whatsapp_auth

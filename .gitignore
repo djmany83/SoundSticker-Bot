@@ -1,0 +1,28 @@
+# Dependencias y build
+node_modules/
+dist/
+coverage/
+
+# Entorno y secretos
+.env
+.env.local
+.env.*.local
+
+# Sesión de WhatsApp (NUNCA incluir en Git)
+auth_info/
+auth_info_baileys/
+session/
+*.creds.json
+
+# Archivos temporales
+tmp/
+*.webp
+*.ogg
+*.mp4
+*.log
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

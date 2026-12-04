@@ -1,0 +1,15 @@
+node_modules
+dist
+auth_info
+auth_info_baileys
+tmp
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+tests
+coverage
+*.log
+README.md
+docker-compose.yml
