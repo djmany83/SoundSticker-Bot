@@ -115,7 +115,44 @@ docker compose logs -f
 
 ---
 
-## 5. Operación: iniciar, detener y actualizar
+## 5. Despliegue en Dokploy
+
+El proyecto está listo para desplegarse directamente en **Dokploy** mediante **Docker Compose** (recomendado) o **Application (Dockerfile)**:
+
+- `docker-compose.yml` no fija `container_name` (evita colisiones en redeploys de Dokploy).
+- Todas las variables se inyectan desde la pestaña **Environment** de Dokploy sin necesitar crear `.env` manualmente.
+- El volumen `whatsapp_auth` mantiene la sesión vinculada entre despliegues.
+- Incluye `HEALTHCHECK` nativo mediante `/app/tmp/.heartbeat` para que Dokploy muestre el servicio como **Healthy**.
+
+### Pasos en Dokploy (Opción recomendada: Compose)
+
+1. Sube este repositorio a GitHub / GitLab / Gitea.
+2. En Dokploy, entra a tu proyecto → **Create Service** → **Compose**.
+3. En **Provider**, selecciona tu repositorio, rama (ej. `main`) y deja **Compose Path** en `./docker-compose.yml`.
+4. Ve a la pestaña **Environment** y pega las variables (para Dokploy se recomienda usar **código de emparejamiento**, ya que el visor de logs web puede deformar los QR ASCII):
+   ```env
+   LOG_LEVEL=info
+   AUTH_METHOD=pairing
+   PAIRING_PHONE_NUMBER=34612345678
+   MAX_VIDEO_SIZE_MB=20
+   MAX_DURATION_SECONDS=10
+   MAX_STICKER_SIZE_KB=500
+   AUTO_TRIM_LONG_VIDEOS=false
+   MAX_CONCURRENT_JOBS=2
+   STICKER_PACK_NAME=SoundSticker Bot
+   STICKER_AUTHOR_NAME=SoundSticker
+   ```
+   *(Cambia `PAIRING_PHONE_NUMBER` por el número de WhatsApp del bot en formato internacional sin `+`, sin espacios ni guiones. Si prefieres QR, pon `AUTH_METHOD=qr` y deja `PAIRING_PHONE_NUMBER` vacío).*
+5. Pulsa **Save** y luego **Deploy**.
+6. Abre la pestaña **Logs** en Dokploy:
+   - Si usaste `AUTH_METHOD=pairing`, verás en los logs un mensaje con `"pairingCode": "ABCD-1234"`.
+   - En el teléfono del bot abre **WhatsApp → Dispositivos vinculados → Vincular un dispositivo → Vincular con el número de teléfono** e introduce ese código.
+   - En pocos segundos verás: `Conexión con WhatsApp establecida correctamente. Bot listo para recibir comandos.`
+7. **Importante:** Este bot no expone ningún puerto HTTP, así que **no necesitas configurar ningún dominio (Domains)** en Dokploy.
+
+---
+
+## 6. Operación local: iniciar, detener y actualizar
 
 - **Iniciar el bot:**
   ```bash

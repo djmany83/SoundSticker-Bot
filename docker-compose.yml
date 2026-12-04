@@ -3,7 +3,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: whatsapp-soundsticker-bot
     restart: unless-stopped
     init: true
     env_file:
@@ -11,16 +10,27 @@ services:
         required: false
     environment:
       NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       AUTH_DIR: /app/auth_info
       TEMP_DIR: /app/tmp
+      AUTH_METHOD: ${AUTH_METHOD:-qr}
+      PAIRING_PHONE_NUMBER: ${PAIRING_PHONE_NUMBER:-}
+      MAX_VIDEO_SIZE_MB: ${MAX_VIDEO_SIZE_MB:-20}
+      MAX_DURATION_SECONDS: ${MAX_DURATION_SECONDS:-10}
+      MAX_STICKER_SIZE_KB: ${MAX_STICKER_SIZE_KB:-500}
+      STICKER_FPS: ${STICKER_FPS:-15}
+      STICKER_DIMENSION: ${STICKER_DIMENSION:-512}
+      AUTO_TRIM_LONG_VIDEOS: ${AUTO_TRIM_LONG_VIDEOS:-false}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-2}
+      STICKER_PACK_NAME: ${STICKER_PACK_NAME:-SoundSticker Bot}
+      STICKER_AUTHOR_NAME: ${STICKER_AUTHOR_NAME:-SoundSticker}
+      SOUND_STICKER_PROTOCOL_MODE: ${SOUND_STICKER_PROTOCOL_MODE:-native_proto}
     volumes:
-      # Sesión persistente de WhatsApp (no se pierde al reiniciar o reconstruir)
+      # Sesión persistente de WhatsApp (se conserva entre redeploys en Dokploy)
       - whatsapp_auth:/app/auth_info
-      # Directorio temporal efímero en RAM/disco para conversiones FFmpeg
-      - type: tmpfs
-        target: /app/tmp
-        tmpfs:
-          size: 268435456 # 256 MB
+    tmpfs:
+      # Directorio temporal efímero con permisos de escritura para el usuario `node`
+      - /app/tmp:size=268435456,mode=1777
     logging:
       driver: json-file
       options:
@@ -29,4 +39,3 @@ services:
 
 volumes:
   whatsapp_auth:
-    name: soundsticker_whatsapp_auth

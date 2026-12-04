@@ -44,6 +44,7 @@ export async function cleanupStaleTempDirs(
     const now = Date.now();
 
     for (const entry of entries) {
+      if (entry.name === '.heartbeat') continue;
       const fullPath = path.join(baseTempDir, entry.name);
       try {
         const stat = await fs.stat(fullPath);

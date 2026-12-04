@@ -1,9 +1,20 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { loadConfig } from './config/environment.js';
 import { checkFfmpegAvailable } from './media/ffmpeg.js';
 import type { BotStats } from './types/index.js';
 import { cleanupStaleTempDirs } from './utils/cleanup.js';
 import { createLogger } from './utils/logger.js';
 import { startWhatsAppConnection } from './whatsapp/connection.js';
+
+async function touchHeartbeat(tempDir: string): Promise<void> {
+  try {
+    await fs.mkdir(tempDir, { recursive: true });
+    await fs.writeFile(path.join(tempDir, '.heartbeat'), String(Date.now()), 'utf8');
+  } catch {
+    // No bloquear el bot si falla el archivo de heartbeat
+  }
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -34,6 +45,13 @@ async function main(): Promise<void> {
     logger.info({ cleaned }, 'Directorios temporales huérfanos eliminados al arrancar');
   }
 
+  // Heartbeat para Docker/Dokploy HEALTHCHECK cada 30s
+  await touchHeartbeat(config.tempDir);
+  const heartbeatInterval = setInterval(() => {
+    void touchHeartbeat(config.tempDir);
+  }, 30_000);
+  heartbeatInterval.unref();
+
   // Limpieza periódica defensiva cada 15 minutos
   const cleanupInterval = setInterval(() => {
     void cleanupStaleTempDirs(config.tempDir, 15 * 60 * 1000, logger);
@@ -53,6 +71,7 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'Señal de apagado recibida, cerrando bot limpiamente...');
+    clearInterval(heartbeatInterval);
     clearInterval(cleanupInterval);
     await controller.stop();
     await cleanupStaleTempDirs(config.tempDir, 0, logger);
