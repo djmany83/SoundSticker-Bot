@@ -390,9 +390,6 @@ export async function sendSoundSticker(
     const messageId = generateMessageIDV2(sock.user?.id);
     await sock.relayMessage(chatJid, messagePayload, {
       messageId,
-      additionalAttributes: {
-        mediatype: 'sticker',
-      },
     });
 
     return messageId;
