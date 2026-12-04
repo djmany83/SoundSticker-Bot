@@ -129,8 +129,8 @@ export async function convertVideoToAnimatedSticker(
       '0',
       '-preset',
       'default',
-      '-vsync',
-      '0',
+      '-fps_mode',
+      'passthrough',
       options.outputPath,
     ];
 

@@ -49,11 +49,14 @@ describe('Utilidades multimedia', () => {
   });
 
   it('convierte un vídeo real sintetizado con FFmpeg a WebP animado + OGG/Opus', async () => {
+    const ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg';
+    const ffprobeBin = process.env.FFPROBE_PATH || 'ffprobe';
+
     let ffmpegOk = false;
     try {
-      await checkFfmpegAvailable('ffmpeg', 'ffprobe');
-      const encoders = await runBinary('ffmpeg', ['-encoders']);
-      const formats = await runBinary('ffmpeg', ['-formats']);
+      await checkFfmpegAvailable(ffmpegBin, ffprobeBin);
+      const encoders = await runBinary(ffmpegBin, ['-encoders']);
+      const formats = await runBinary(ffmpegBin, ['-formats']);
       ffmpegOk =
         encoders.stdout.includes('libwebp') &&
         encoders.stdout.includes('libopus') &&
@@ -75,7 +78,7 @@ describe('Utilidades multimedia', () => {
       const outputOgg = path.join(workDir, 'audio.ogg');
 
       // Generar un vídeo MP4 de prueba de 2 segundos con tono de audio real (440 Hz)
-      await runBinary('ffmpeg', [
+      await runBinary(ffmpegBin, [
         '-y',
         '-f',
         'lavfi',
@@ -95,7 +98,7 @@ describe('Utilidades multimedia', () => {
         sampleVideo,
       ]);
 
-      const meta = await probeVideo(sampleVideo, 'ffprobe');
+      const meta = await probeVideo(sampleVideo, ffprobeBin);
       expect(meta.hasAudio).toBe(true);
       expect(meta.width).toBe(320);
       expect(meta.height).toBe(240);
@@ -110,7 +113,7 @@ describe('Utilidades multimedia', () => {
         fps: 15,
         packName: 'SoundSticker Test',
         authorName: 'Vitest',
-        ffmpegPath: 'ffmpeg',
+        ffmpegPath: ffmpegBin,
       });
 
       expect(sticker.buffer.subarray(0, 4).toString('ascii')).toBe('RIFF');
@@ -121,7 +124,7 @@ describe('Utilidades multimedia', () => {
         inputPath: sampleVideo,
         outputPath: outputOgg,
         maxDurationSeconds: 2,
-        ffmpegPath: 'ffmpeg',
+        ffmpegPath: ffmpegBin,
       });
 
       expect(audio.buffer.subarray(0, 4).toString('ascii')).toBe('OggS');
