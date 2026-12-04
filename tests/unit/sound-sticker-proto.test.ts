@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   attachSoundStickerAudio,
   decodeSoundStickerMessageBytes,
+  detachSoundStickerAudio,
   encodeSoundStickerMessageBytes,
   installSoundStickerProtoPatch,
 } from '../../src/media/sound-sticker.js';
 
-describe('Protocolo Protobuf de Sound Sticker (Field 134 -> 1 -> 26 -> 26)', () => {
+describe('Protocolo Protobuf de Sound Sticker (StickerMessage.26 -> AudioMessage)', () => {
   const sampleSticker: proto.Message.IStickerMessage = {
     url: 'https://mmg.whatsapp.net/v/t62.15575-24/sample-sticker.enc',
     directPath: '/v/t62.15575-24/sample-sticker.enc',
@@ -30,15 +31,15 @@ describe('Protocolo Protobuf de Sound Sticker (Field 134 -> 1 -> 26 -> 26)', () 
     mimetype: 'audio/ogg; codecs=opus',
     fileLength: 24567,
     seconds: 4,
-    ptt: false,
-    streamingSidecar: new Uint8Array(16).fill(7),
+    ptt: true,
+    waveform: new Uint8Array(64).fill(50),
   };
 
-  it('codifica y decodifica la jerarquía completa Field 134 -> FutureProof -> StickerMessage -> AudioMessage (Field 26)', () => {
+  it('codifica y decodifica StickerMessage (field 26) con AudioMessage embebido en field 26', () => {
     const encoded = encodeSoundStickerMessageBytes(sampleSticker, sampleAudio);
     const decoded = decodeSoundStickerMessageBytes(encoded);
 
-    expect(decoded.hasWrapperField134).toBe(true);
+    expect(decoded.hasStickerField26).toBe(true);
     expect(decoded.stickerMessage).not.toBeNull();
     expect(decoded.audioMessage).not.toBeNull();
 
@@ -50,29 +51,39 @@ describe('Protocolo Protobuf de Sound Sticker (Field 134 -> 1 -> 26 -> 26)', () 
     expect(decoded.audioMessage?.url).toBe(sampleAudio.url);
     expect(decoded.audioMessage?.mimetype).toBe('audio/ogg; codecs=opus');
     expect(decoded.audioMessage?.seconds).toBe(4);
-    expect(decoded.audioMessage?.ptt).toBe(false);
-    expect(Buffer.from(decoded.audioMessage?.streamingSidecar ?? [])).toEqual(
-      Buffer.from(sampleAudio.streamingSidecar ?? [])
-    );
+    expect(decoded.audioMessage?.ptt).toBe(true);
+    expect(decoded.audioMessage?.waveform?.length).toBe(64);
   });
 
-  it('parchea proto.Message.encode solo para mensajes registrados sin alterar mensajes normales', () => {
+  it('parchea StickerMessage.encode solo para stickers registrados por fileSha256', () => {
     installSoundStickerProtoPatch();
 
-    // 1. Mensaje normal de texto no debe verse alterado
-    const normalBytes = proto.Message.encode({ conversation: 'Hola WhatsApp' }).finish();
-    const normalDecoded = proto.Message.decode(normalBytes);
-    expect(normalDecoded.conversation).toBe('Hola WhatsApp');
-    expect(decodeSoundStickerMessageBytes(normalBytes).hasWrapperField134).toBe(false);
+    // 1. Sticker NO registrado no debe llevar campo 26
+    const silentSticker: proto.Message.IStickerMessage = {
+      ...sampleSticker,
+      fileSha256: new Uint8Array(32).fill(99),
+    };
+    const silentBytes = proto.Message.encode({ stickerMessage: silentSticker }).finish();
+    const silentDecoded = decodeSoundStickerMessageBytes(silentBytes);
+    expect(silentDecoded.hasStickerField26).toBe(true);
+    expect(silentDecoded.audioMessage).toBeNull();
 
-    // 2. Mensaje registrado como Sound Sticker debe emitir Field 134 -> 1 -> 26 -> 26
-    const soundMsg = attachSoundStickerAudio({ stickerMessage: sampleSticker }, sampleAudio);
-    const soundBytes = proto.Message.encode(soundMsg).finish();
-    const inspected = decodeSoundStickerMessageBytes(soundBytes);
+    // 2. Sticker registrado por fileSha256 debe incluir AudioMessage incluso en múltiples codificaciones
+    const sha = new Uint8Array(32).fill(42);
+    const soundSticker: proto.Message.IStickerMessage = {
+      ...sampleSticker,
+      fileSha256: sha,
+    };
+    attachSoundStickerAudio(sha, sampleAudio);
 
-    expect(inspected.hasWrapperField134).toBe(true);
-    expect(inspected.stickerMessage?.mimetype).toBe('image/webp');
-    expect(inspected.audioMessage?.mimetype).toBe('audio/ogg; codecs=opus');
-    expect(inspected.audioMessage?.seconds).toBe(4);
+    try {
+      const encoded1 = proto.Message.encode({ stickerMessage: soundSticker }).finish();
+      const encoded2 = proto.Message.encode({ stickerMessage: soundSticker }).finish();
+
+      expect(decodeSoundStickerMessageBytes(encoded1).audioMessage?.ptt).toBe(true);
+      expect(decodeSoundStickerMessageBytes(encoded2).audioMessage?.seconds).toBe(4);
+    } finally {
+      detachSoundStickerAudio(sha);
+    }
   });
 });

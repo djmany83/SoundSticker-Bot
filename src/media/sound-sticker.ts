@@ -1,7 +1,7 @@
 import path from 'node:path';
 import protobuf from 'protobufjs';
 import {
-  generateMessageIDV2,
+  generateWAMessageFromContent,
   prepareWAMessageMedia,
   proto,
   type WAMessage,
@@ -22,154 +22,169 @@ import { convertVideoToAnimatedSticker } from './sticker-converter.js';
  * PROTOCOLO DE STICKERS CON SONIDO EN WHATSAPP (IMPLEMENTACIÓN MODULAR)
  * ============================================================================
  *
- * Estructura Protobuf observada en clientes de WhatsApp (2025-2026) y proyectos
- * open-source de Baileys (ej. Issue #2932 en WhiskeySockets/Baileys):
+ * Estructura Protobuf verificada en WhatsApp y Baileys v7:
  *
- *   WAProto.Message (root):
- *     ├── field 134 (wire type 2): FutureProofMessage (audioStickerMessage)
- *     │     └── field 1 (wire type 2): inner WAProto.Message
- *     │           └── field 26 (wire type 2): WAProto.Message.StickerMessage
- *     │                 ├── ...campos estándar de StickerMessage (url, directPath,
- *     │                 │      mediaKey, fileSha256, fileEncSha256, mimetype,
- *     │                 │      width=512, height=512, isAnimated=true, etc.)
- *     │                 └── field 26 (wire type 2): WAProto.Message.AudioMessage
- *     │                       └── ...campos estándar de AudioMessage (url, directPath,
- *     │                              mediaKey, fileSha256, fileEncSha256, fileLength,
- *     │                              mimetype="audio/ogg; codecs=opus", seconds,
- *     │                              ptt=false, streamingSidecar, mediaKeyTimestamp)
- *     └── otros campos de nivel superior si existen (ej. messageContextInfo)
+ *   WAProto.Message (raíz):
+ *     └── field 26 (wire type 2): WAProto.Message.StickerMessage
+ *           ├── campos estándar de StickerMessage (url, directPath, mediaKey,
+ *           │   fileSha256, fileEncSha256, mimetype="image/webp", width=512,
+ *           │   height=512, isAnimated=true, contextInfo, ...)
+ *           └── field 26 (wire type 2): WAProto.Message.AudioMessage
+ *                 └── url, mimetype="audio/ogg; codecs=opus", fileSha256,
+ *                     fileLength, seconds, ptt=true, mediaKey, fileEncSha256,
+ *                     directPath, mediaKeyTimestamp, waveform (64 barras)
  *
  * Limitación verificada en `@whiskeysockets/baileys@7.0.1`:
- *   - `WAProto.Message` solo define hasta el campo 114 (no incluye el campo 134).
  *   - `WAProto.Message.StickerMessage` solo define hasta el campo 23 (no incluye el campo 26).
  *
  * Solución modular:
- *   1. Subimos ambos archivos (WebP animado + OGG/Opus) a los servidores de WhatsApp
- *      usando el pipeline oficial de Baileys (`prepareWAMessageMedia` + `sock.waUploadToServer`).
- *   2. Asociamos el `AudioMessage` generado al objeto `Message` mediante un `WeakMap` interno.
- *   3. `installSoundStickerProtoPatch()` envuelve `proto.Message.encode` de forma segura
- *      y no intrusiva: solo intercepta mensajes registrados en el `WeakMap`; el resto de
- *      mensajes de WhatsApp se codifican con el encoder original sin cambios.
- *   4. Al enviar con `sock.relayMessage()`, Baileys detecta `message.stickerMessage`
- *      para asignar `type="media"` y `mediatype="sticker"` en el nodo XMPP/WABinary,
- *      mientras el payload cifrado E2EE contiene el protobuf nativo Field 134 -> 1 -> 26 -> 26.
+ *   1. Subimos el audio OGG/Opus y el WebP animado mediante `prepareWAMessageMedia` + `sock.waUploadToServer`.
+ *   2. Registramos los bytes codificados de `AudioMessage` indexados por `sticker.fileSha256` (base64)
+ *      con TTL de 1 hora (así también sobrevive a reintentos/reenvíos E2EE y sincronización multidispositivo).
+ *   3. `installSoundStickerProtoPatch()` envuelve `proto.Message.StickerMessage.encode` y añade
+ *      el campo 26 únicamente a los stickers registrados, dejando intactos los demás mensajes.
  */
 
-export const SOUND_STICKER_WRAPPER_FIELD = 134;
-export const FUTURE_PROOF_INNER_MESSAGE_FIELD = 1;
 export const MESSAGE_STICKER_FIELD = 26;
 export const STICKER_EMBEDDED_AUDIO_FIELD = 26;
 
 const WIRE_TYPE_LENGTH_DELIMITED = 2;
+const STICKER_AUDIO_TAG = (STICKER_EMBEDDED_AUDIO_FIELD << 3) | WIRE_TYPE_LENGTH_DELIMITED; // 210
+const AUDIO_TTL_MS = 60 * 60 * 1000;
+const MAX_CACHED_AUDIOS = 200;
 
-const pendingSoundStickerAudios = new WeakMap<object, proto.Message.IAudioMessage>();
+interface CachedAudioEntry {
+  bytes: Uint8Array;
+  expiresAt: number;
+}
+
+const pendingAudiosBySha256 = new Map<string, CachedAudioEntry>();
 let protoPatchInstalled = false;
 
-function makeTag(fieldNumber: number, wireType = WIRE_TYPE_LENGTH_DELIMITED): number {
-  return (fieldNumber << 3) | wireType;
+function sha256Key(fileSha256: Uint8Array): string {
+  return Buffer.from(fileSha256).toString('base64');
+}
+
+function pruneExpiredAudios(now = Date.now()): void {
+  for (const [key, entry] of pendingAudiosBySha256.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingAudiosBySha256.delete(key);
+    }
+  }
+  while (pendingAudiosBySha256.size > MAX_CACHED_AUDIOS) {
+    const oldestKey = pendingAudiosBySha256.keys().next().value;
+    if (oldestKey === undefined) break;
+    pendingAudiosBySha256.delete(oldestKey);
+  }
 }
 
 /**
- * Codifica un `StickerMessage` con un `AudioMessage` embebido en el campo 26,
- * envuelto en `FutureProofMessage` en el campo 134 de `WAProto.Message`.
+ * Registra los bytes de `AudioMessage` asociados al `fileSha256` del sticker.
+ */
+export function attachSoundStickerAudio(
+  stickerFileSha256: Uint8Array,
+  audioMessage: proto.Message.IAudioMessage
+): Uint8Array {
+  pruneExpiredAudios();
+  const audioBytes = proto.Message.AudioMessage.encode(
+    proto.Message.AudioMessage.create(audioMessage)
+  ).finish();
+  pendingAudiosBySha256.set(sha256Key(stickerFileSha256), {
+    bytes: audioBytes,
+    expiresAt: Date.now() + AUDIO_TTL_MS,
+  });
+  return audioBytes;
+}
+
+export function detachSoundStickerAudio(stickerFileSha256: Uint8Array): void {
+  pendingAudiosBySha256.delete(sha256Key(stickerFileSha256));
+}
+
+/**
+ * Instala el parche modular sobre `proto.Message.StickerMessage.encode` una sola vez por proceso.
+ */
+export function installSoundStickerProtoPatch(): void {
+  if (protoPatchInstalled) return;
+
+  const StickerMessage = proto.Message.StickerMessage;
+  const originalEncode = StickerMessage.encode.bind(StickerMessage);
+
+  StickerMessage.encode = function patchedStickerMessageEncode(
+    message: proto.Message.IStickerMessage,
+    writer?: protobuf.Writer
+  ): protobuf.Writer {
+    const result = originalEncode(message, writer);
+    if (message?.fileSha256) {
+      const key = sha256Key(message.fileSha256);
+      const entry = pendingAudiosBySha256.get(key);
+      if (entry) {
+        if (entry.expiresAt > Date.now()) {
+          result.uint32(STICKER_AUDIO_TAG).bytes(entry.bytes);
+        } else {
+          pendingAudiosBySha256.delete(key);
+        }
+      }
+    }
+    return result;
+  };
+
+  protoPatchInstalled = true;
+}
+
+/**
+ * Codifica directamente un `Message` con `StickerMessage` (campo 26) y `AudioMessage` embebido (campo 26).
  */
 export function encodeSoundStickerMessageBytes(
   stickerMessage: proto.Message.IStickerMessage,
-  audioMessage: proto.Message.IAudioMessage,
-  extraRootFields?: Omit<proto.IMessage, 'stickerMessage'>,
-  baseEncode: (msg: proto.IMessage, writer?: protobuf.Writer) => protobuf.Writer = proto.Message.encode.bind(
-    proto.Message
-  )
+  audioMessage: proto.Message.IAudioMessage
 ): Uint8Array {
-  // 1. Codificar AudioMessage estándar
-  const audioBytes = proto.Message.AudioMessage.encode(audioMessage).finish();
+  installSoundStickerProtoPatch();
+  const sha = stickerMessage.fileSha256;
+  if (sha) {
+    attachSoundStickerAudio(sha, audioMessage);
+    return proto.Message.encode({ stickerMessage }).finish();
+  }
 
-  // 2. Codificar StickerMessage estándar + campo 26 (AudioMessage)
+  // Fallback si el caller no incluyó fileSha256 en un test sintético
+  const audioBytes = proto.Message.AudioMessage.encode(
+    proto.Message.AudioMessage.create(audioMessage)
+  ).finish();
   const stickerWriter = proto.Message.StickerMessage.encode(stickerMessage);
-  stickerWriter.uint32(makeTag(STICKER_EMBEDDED_AUDIO_FIELD)).bytes(audioBytes);
-  const stickerWithAudioBytes = stickerWriter.finish();
+  stickerWriter.uint32(STICKER_AUDIO_TAG).bytes(audioBytes);
+  const stickerBytes = stickerWriter.finish();
 
-  // 3. Codificar inner Message con campo 26 (StickerMessage modificado)
-  const innerMessageWriter = protobuf.Writer.create();
-  innerMessageWriter.uint32(makeTag(MESSAGE_STICKER_FIELD)).bytes(stickerWithAudioBytes);
-  const innerMessageBytes = innerMessageWriter.finish();
-
-  // 4. Codificar FutureProofMessage con campo 1 (inner Message)
-  const futureProofWriter = protobuf.Writer.create();
-  futureProofWriter.uint32(makeTag(FUTURE_PROOF_INNER_MESSAGE_FIELD)).bytes(innerMessageBytes);
-  const futureProofBytes = futureProofWriter.finish();
-
-  // 5. Codificar root Message con campos auxiliares (si hay) + campo 134 (FutureProofMessage)
-  const rootWriter =
-    extraRootFields && Object.keys(extraRootFields).length > 0
-      ? baseEncode(extraRootFields, protobuf.Writer.create())
-      : protobuf.Writer.create();
-
-  rootWriter.uint32(makeTag(SOUND_STICKER_WRAPPER_FIELD)).bytes(futureProofBytes);
+  const rootWriter = protobuf.Writer.create();
+  rootWriter.uint32((MESSAGE_STICKER_FIELD << 3) | WIRE_TYPE_LENGTH_DELIMITED).bytes(stickerBytes);
   return rootWriter.finish();
 }
 
 export interface DecodedSoundStickerInspection {
-  hasWrapperField134: boolean;
+  hasStickerField26: boolean;
   stickerMessage: proto.Message.StickerMessage | null;
   audioMessage: proto.Message.AudioMessage | null;
 }
 
 /**
  * Decodifica un buffer binario de `WAProto.Message` para inspeccionar y verificar
- * en tests la estructura Field 134 -> Field 1 -> Field 26 (Sticker) -> Field 26 (Audio).
+ * la presencia de `StickerMessage` (campo 26) y su `AudioMessage` embebido (campo 26).
  */
 export function decodeSoundStickerMessageBytes(bytes: Uint8Array): DecodedSoundStickerInspection {
   const rootReader = protobuf.Reader.create(bytes);
-  let futureProofBytes: Uint8Array | null = null;
+  let stickerBytes: Uint8Array | null = null;
 
   while (rootReader.pos < rootReader.len) {
     const tag = rootReader.uint32();
     const fieldNumber = tag >>> 3;
     const wireType = tag & 7;
-    if (fieldNumber === SOUND_STICKER_WRAPPER_FIELD && wireType === WIRE_TYPE_LENGTH_DELIMITED) {
-      futureProofBytes = rootReader.bytes();
+    if (fieldNumber === MESSAGE_STICKER_FIELD && wireType === WIRE_TYPE_LENGTH_DELIMITED) {
+      stickerBytes = rootReader.bytes();
     } else {
       rootReader.skipType(wireType);
     }
   }
 
-  if (!futureProofBytes) {
-    return { hasWrapperField134: false, stickerMessage: null, audioMessage: null };
-  }
-
-  const fpReader = protobuf.Reader.create(futureProofBytes);
-  let innerMsgBytes: Uint8Array | null = null;
-  while (fpReader.pos < fpReader.len) {
-    const tag = fpReader.uint32();
-    const fieldNumber = tag >>> 3;
-    const wireType = tag & 7;
-    if (fieldNumber === FUTURE_PROOF_INNER_MESSAGE_FIELD && wireType === WIRE_TYPE_LENGTH_DELIMITED) {
-      innerMsgBytes = fpReader.bytes();
-    } else {
-      fpReader.skipType(wireType);
-    }
-  }
-
-  if (!innerMsgBytes) {
-    return { hasWrapperField134: true, stickerMessage: null, audioMessage: null };
-  }
-
-  const innerReader = protobuf.Reader.create(innerMsgBytes);
-  let stickerBytes: Uint8Array | null = null;
-  while (innerReader.pos < innerReader.len) {
-    const tag = innerReader.uint32();
-    const fieldNumber = tag >>> 3;
-    const wireType = tag & 7;
-    if (fieldNumber === MESSAGE_STICKER_FIELD && wireType === WIRE_TYPE_LENGTH_DELIMITED) {
-      stickerBytes = innerReader.bytes();
-    } else {
-      innerReader.skipType(wireType);
-    }
-  }
-
   if (!stickerBytes) {
-    return { hasWrapperField134: true, stickerMessage: null, audioMessage: null };
+    return { hasStickerField26: false, stickerMessage: null, audioMessage: null };
   }
 
   const stickerMessage = proto.Message.StickerMessage.decode(stickerBytes);
@@ -190,83 +205,10 @@ export function decodeSoundStickerMessageBytes(bytes: Uint8Array): DecodedSoundS
   const audioMessage = audioBytes ? proto.Message.AudioMessage.decode(audioBytes) : null;
 
   return {
-    hasWrapperField134: true,
+    hasStickerField26: true,
     stickerMessage,
     audioMessage,
   };
-}
-
-/**
- * Registra un mensaje para que `proto.Message.encode` lo serialice como Sound Sticker nativo.
- */
-export function attachSoundStickerAudio(
-  message: proto.IMessage,
-  audioMessage: proto.Message.IAudioMessage
-): proto.IMessage {
-  pendingSoundStickerAudios.set(message, audioMessage);
-  return message;
-}
-
-/**
- * Instala el parche modular sobre `proto.Message.encode` una sola vez por proceso.
- */
-export function installSoundStickerProtoPatch(): void {
-  if (protoPatchInstalled) return;
-
-  const originalEncode = proto.Message.encode.bind(proto.Message);
-
-  proto.Message.encode = function patchedMessageEncode(
-    message: proto.IMessage,
-    writer?: protobuf.Writer
-  ): protobuf.Writer {
-    if (message && typeof message === 'object') {
-      const embeddedAudio = pendingSoundStickerAudios.get(message);
-      if (embeddedAudio && message.stickerMessage) {
-        const { stickerMessage, ...rest } = message;
-        const encodedBytes = encodeSoundStickerMessageBytes(
-          stickerMessage,
-          embeddedAudio,
-          rest,
-          originalEncode
-        );
-
-        if (!writer) {
-          const targetWriter = protobuf.Writer.create();
-          // Copiamos los bytes ya serializados al writer
-          targetWriter.len += encodedBytes.length;
-          const finishOriginal = targetWriter.finish.bind(targetWriter);
-          targetWriter.finish = () => encodedBytes;
-          void finishOriginal;
-          return targetWriter;
-        }
-
-        // Si nos pasan un writer (ej. dentro de deviceSentMessage.message), escribimos los bytes crudos
-        const rawWriter = writer as protobuf.Writer & {
-          _push?: (
-            fn: (val: Uint8Array, buf: Uint8Array, pos: number) => void,
-            len: number,
-            val: Uint8Array
-          ) => protobuf.Writer;
-        };
-        if (typeof rawWriter._push === 'function') {
-          rawWriter._push(
-            (val: Uint8Array, buf: Uint8Array, pos: number) => {
-              buf.set(val, pos);
-            },
-            encodedBytes.length,
-            encodedBytes
-          );
-          return writer;
-        }
-
-        return originalEncode(message, writer);
-      }
-    }
-
-    return originalEncode(message, writer);
-  };
-
-  protoPatchInstalled = true;
 }
 
 /**
@@ -312,9 +254,17 @@ export async function buildSoundStickerAssets(
   };
 }
 
+function resolveOwnJidForChat(sock: WASocket, chatJid: string): string {
+  const me = sock.user as { id?: string; lid?: string } | undefined;
+  if (chatJid.endsWith('@lid') && me?.lid) {
+    return me.lid;
+  }
+  return me?.id ?? '';
+}
+
 /**
- * Sube ambos medios cifrados a WhatsApp y envía un único mensaje Protobuf de Sound Sticker
- * al chat correspondiente respondiendo al mensaje original.
+ * Sube ambos medios cifrados a WhatsApp y envía un único mensaje de Sound Sticker
+ * (StickerMessage con AudioMessage en el campo 26, ptt=true y waveform).
  */
 export async function sendSoundSticker(
   sock: WASocket,
@@ -327,11 +277,14 @@ export async function sendSoundSticker(
 
   try {
     const upload = sock.waUploadToServer;
+    const seconds = Math.max(1, Math.round(assets.durationSeconds));
 
-    const [preparedSticker, preparedAudio] = await Promise.all([
+    const [preparedAudio, preparedSticker] = await Promise.all([
       prepareWAMessageMedia(
         {
-          sticker: assets.sticker.buffer,
+          audio: assets.audio.buffer,
+          mimetype: assets.audio.mimetype,
+          seconds,
         },
         {
           upload,
@@ -340,9 +293,8 @@ export async function sendSoundSticker(
       ),
       prepareWAMessageMedia(
         {
-          audio: assets.audio.buffer,
-          mimetype: assets.audio.mimetype,
-          ptt: false,
+          sticker: assets.sticker.buffer,
+          isAnimated: true,
         },
         {
           upload,
@@ -359,40 +311,60 @@ export async function sendSoundSticker(
       );
     }
 
-    const stickerMessage: proto.Message.IStickerMessage = {
-      ...preparedSticker.stickerMessage,
-      mimetype: 'image/webp',
-      width: assets.sticker.width,
-      height: assets.sticker.height,
-      isAnimated: true,
-      stickerSentTs: Date.now(),
-      contextInfo: quotedMessage?.key?.id
-        ? {
-            stanzaId: quotedMessage.key.id,
-            participant: quotedMessage.key.participant ?? undefined,
-            quotedMessage: quotedMessage.message ?? undefined,
-          }
-        : undefined,
-    };
+    const uploadedAudio = preparedAudio.audioMessage;
+    const uploadedSticker = preparedSticker.stickerMessage;
 
-    const audioMessage: proto.Message.IAudioMessage = {
-      ...preparedAudio.audioMessage,
+    const audioPayload: proto.Message.IAudioMessage = {
+      url: uploadedAudio.url,
       mimetype: assets.audio.mimetype,
-      seconds: Math.max(1, Math.round(assets.durationSeconds)),
-      ptt: false,
+      fileSha256: uploadedAudio.fileSha256,
+      fileLength: uploadedAudio.fileLength,
+      seconds,
+      ptt: true,
+      mediaKey: uploadedAudio.mediaKey,
+      fileEncSha256: uploadedAudio.fileEncSha256,
+      directPath: uploadedAudio.directPath,
+      mediaKeyTimestamp: uploadedAudio.mediaKeyTimestamp || Math.floor(Date.now() / 1000),
+      waveform: assets.audio.waveform,
     };
 
-    const messagePayload: proto.IMessage = attachSoundStickerAudio(
-      { stickerMessage },
-      audioMessage
+    uploadedSticker.mimetype = 'image/webp';
+    uploadedSticker.width = assets.sticker.width;
+    uploadedSticker.height = assets.sticker.height;
+    uploadedSticker.isAnimated = true;
+
+    if (!uploadedSticker.fileSha256) {
+      throw new BotError(
+        'SEND_FAILED',
+        '❌ Error interno al preparar la huella del sticker.',
+        'uploadedSticker.fileSha256 ausente'
+      );
+    }
+
+    attachSoundStickerAudio(uploadedSticker.fileSha256, audioPayload);
+
+    const fullMessage = generateWAMessageFromContent(
+      chatJid,
+      { stickerMessage: uploadedSticker },
+      {
+        quoted: quotedMessage,
+        userJid: resolveOwnJidForChat(sock, chatJid),
+      }
     );
 
-    const messageId = generateMessageIDV2(sock.user?.id);
-    await sock.relayMessage(chatJid, messagePayload, {
-      messageId,
+    if (!fullMessage.message || !fullMessage.key.id) {
+      throw new BotError(
+        'SEND_FAILED',
+        '❌ No se pudo construir el mensaje de sticker con sonido.',
+        'generateWAMessageFromContent devolvió mensaje o key.id vacío'
+      );
+    }
+
+    await sock.relayMessage(chatJid, fullMessage.message, {
+      messageId: fullMessage.key.id,
     });
 
-    return messageId;
+    return fullMessage.key.id;
   } catch (err) {
     if (err instanceof BotError) throw err;
     throw new BotError(

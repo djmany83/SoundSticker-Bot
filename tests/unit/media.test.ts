@@ -130,6 +130,7 @@ describe('Utilidades multimedia', () => {
       expect(audio.buffer.subarray(0, 4).toString('ascii')).toBe('OggS');
       expect(audio.mimetype).toBe('audio/ogg; codecs=opus');
       expect(audio.sizeBytes).toBeGreaterThan(100);
+      expect(audio.waveform.length).toBe(64);
     } finally {
       await safeRemovePath(workDir);
     }

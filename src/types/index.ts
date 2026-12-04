@@ -103,6 +103,7 @@ export interface AudioExtractionResult {
   sizeBytes: number;
   durationSeconds: number;
   mimetype: 'audio/ogg; codecs=opus';
+  waveform: Uint8Array;
 }
 
 export interface SoundStickerAssets {
