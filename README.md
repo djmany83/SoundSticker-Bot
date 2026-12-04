@@ -47,13 +47,15 @@ Antes de escribir una sola línea de código se investigó el funcionamiento rea
 
 ## 2. Comandos disponibles
 
-Todos los comandos de conversión funcionan **respondiendo (citando)** al mensaje que contiene el vídeo:
+Todos los comandos de conversión funcionan de **dos formas**:
+1. **En un solo paso:** envía el vídeo escribiendo el comando directamente en el comentario (caption), por ejemplo `.ss`.
+2. **Respondiendo:** responde (cita) a un vídeo ya enviado en el chat.
 
 | Comando | Descripción |
 | :--- | :--- |
-| `.s -stickersound//` | Convierte el vídeo citado en un **sticker animado con sonido** (conserva el audio original). |
-| `.s -stickersound// -trim` | Igual que el anterior, recortando automáticamente si el vídeo excede `MAX_DURATION_SECONDS`. |
-| `.s` | Convierte el vídeo citado en un **sticker animado sin sonido**. |
+| `.ss` *(o `.sonido` / `.s -stickersound//`)* | Convierte el vídeo en un **sticker animado con sonido** (conserva el audio original). |
+| `.ss -trim` | Igual que el anterior, recortando automáticamente si el vídeo excede `MAX_DURATION_SECONDS`. |
+| `.s` | Convierte el vídeo en un **sticker animado sin sonido**. |
 | `.s -trim` | Sticker animado sin sonido recortando automáticamente si supera la duración máxima. |
 | `.help` | Muestra instrucciones de uso y límites actuales. |
 | `.ping` | Comprueba que el bot está en línea y muestra el tiempo activo. |

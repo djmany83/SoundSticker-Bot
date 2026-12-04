@@ -34,27 +34,41 @@ function getContextInfo(unwrapped: proto.IMessage): proto.IContextInfo | null | 
 }
 
 /**
- * Extrae y valida el vídeo contenido en el mensaje citado al que respondió el usuario.
- * Lanza errores tipados claros si el usuario no respondió a ningún mensaje o si
- * el mensaje citado no es un vídeo.
+ * Extrae y valida el vídeo objetivo:
+ * 1. Si el propio mensaje contiene un vídeo (ej. enviado con caption `.ss` o `.s`), usa ese vídeo.
+ * 2. En caso contrario, busca el vídeo en el mensaje citado al que respondió el usuario.
+ *
+ * Lanza errores tipados claros si no hay vídeo adjunto ni citado.
  */
 export function extractQuotedVideo(message: WAMessage): QuotedVideoInfo {
   const unwrapped = extractMessageContent(message.message);
   if (!unwrapped) {
     throw new BotError(
       'NO_QUOTED_MESSAGE',
-      '❌ Debes responder a un vídeo con el comando para convertirlo en sticker.',
+      '❌ Envía un vídeo con el comando en el comentario o responde a un vídeo para convertirlo en sticker.',
       'Mensaje entrante sin contenido utilizable'
     );
   }
 
+  // Caso 1: el comando viene directamente en el caption de un vídeo
+  if (unwrapped.videoMessage) {
+    return {
+      stanzaId: message.key.id ?? '',
+      participant: message.key.participant ?? undefined,
+      videoMessage: unwrapped.videoMessage,
+      quotedMessage: unwrapped,
+      syntheticMessage: message,
+    };
+  }
+
+  // Caso 2: el usuario respondió (citó) a un mensaje anterior
   const contextInfo = getContextInfo(unwrapped);
   const rawQuoted = contextInfo?.quotedMessage;
 
   if (!rawQuoted || !contextInfo?.stanzaId) {
     throw new BotError(
       'NO_QUOTED_MESSAGE',
-      '❌ No respondiste a ningún mensaje. Responde directamente a un vídeo con el comando.',
+      '❌ No respondiste a ningún mensaje. Responde a un vídeo con `.ss` (o envía el vídeo con `.ss` en el comentario).',
       'contextInfo.quotedMessage ausente'
     );
   }

@@ -166,4 +166,31 @@ describe('Integración de flujo de mensajes', () => {
     expect(sentMessages).toHaveLength(1);
     expect((sentMessages[0]?.content as { text: string }).text).toContain('tamaño máximo');
   });
+
+  it('permite usar .ss directamente en el caption de un vídeo sin tener que citarlo', async () => {
+    const { sock } = createMockSocket();
+    const deps = createDeps();
+    const spy = vi.fn(async () => undefined);
+
+    const videoWithCaption: WAMessage = {
+      key: { remoteJid: '34600000006@s.whatsapp.net', id: 'video-caption-1', fromMe: false },
+      message: {
+        videoMessage: {
+          caption: '.ss',
+          mimetype: 'video/mp4',
+          seconds: 4,
+        },
+      },
+    };
+
+    const handled = await handleIncomingMessage(sock, videoWithCaption, {
+      ...deps,
+      commandHandlers: {
+        'sticker-sound': spy,
+      },
+    });
+
+    expect(handled).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 });

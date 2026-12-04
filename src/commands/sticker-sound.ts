@@ -34,7 +34,7 @@ export async function handleStickerSoundCommand(
         maxDurationSeconds: ctx.config.maxDurationSeconds,
         requireAudio: true,
         allowTrim,
-        commandHint: '.s -stickersound//',
+        commandHint: '.ss',
       });
 
       const assets = await buildSoundStickerAssets(

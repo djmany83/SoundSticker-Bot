@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
   type WASocket,
@@ -14,6 +16,8 @@ import { ConcurrencyLimiter } from '../utils/validation.js';
 import { registerMessageHandlers } from './handlers.js';
 
 interface BoomLikeError {
+  message?: string;
+  data?: unknown;
   output?: {
     statusCode?: number;
   };
@@ -51,7 +55,11 @@ export async function startWhatsAppConnection(
     if (stopped) return;
 
     const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
-    const { version, isLatest } = await fetchLatestBaileysVersion();
+    let versionInfo = await fetchLatestWaWebVersion();
+    if (!versionInfo.isLatest) {
+      versionInfo = await fetchLatestBaileysVersion();
+    }
+    const { version, isLatest } = versionInfo;
 
     logger.info(
       { waVersion: version.join('.'), isLatest, authMethod: config.authMethod },
@@ -65,13 +73,14 @@ export async function startWhatsAppConnection(
         keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
       },
       logger: baileysLogger,
-      browser: ['SoundSticker Bot', 'Chrome', '1.0.0'],
+      browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: false,
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
     });
 
     activeSocket = sock;
+    let pairingCodeRequested = false;
 
     sock.ev.on('creds.update', () => {
       void saveCreds().catch((err) => {
@@ -86,22 +95,6 @@ export async function startWhatsAppConnection(
       limiter,
     });
 
-    // Vinculación mediante código de emparejamiento si se configuró AUTH_METHOD=pairing
-    if (config.authMethod === 'pairing' && !state.creds.registered) {
-      setTimeout(async () => {
-        try {
-          const code = await sock.requestPairingCode(config.pairingPhoneNumber);
-          const formatted = code.match(/.{1,4}/g)?.join('-') ?? code;
-          logger.info(
-            { pairingCode: formatted },
-            'Código de emparejamiento generado. Ingrésalo en WhatsApp → Dispositivos vinculados → Vincular con número de teléfono.'
-          );
-        } catch (err) {
-          logger.error({ err }, 'No se pudo solicitar el código de emparejamiento');
-        }
-      }, 3000);
-    }
-
     sock.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect, qr } = update;
 
@@ -110,17 +103,46 @@ export async function startWhatsAppConnection(
         qrcode.generate(qr, { small: true });
       }
 
+      // En modo pairing, solicitar el código cuando el handshake con WhatsApp ya está listo (al emitirse qr)
+      if (
+        qr &&
+        config.authMethod === 'pairing' &&
+        !state.creds.registered &&
+        !pairingCodeRequested
+      ) {
+        pairingCodeRequested = true;
+        void sock
+          .requestPairingCode(config.pairingPhoneNumber)
+          .then((code) => {
+            const formatted = code.match(/.{1,4}/g)?.join('-') ?? code;
+            logger.info(
+              { pairingCode: formatted },
+              'Código de emparejamiento generado. Ingrésalo en WhatsApp → Dispositivos vinculados → Vincular con número de teléfono.'
+            );
+          })
+          .catch((err) => {
+            pairingCodeRequested = false;
+            logger.error({ err }, 'No se pudo solicitar el código de emparejamiento');
+          });
+      }
+
       if (connection === 'open') {
         reconnectAttempt = 0;
         logger.info('Conexión con WhatsApp establecida correctamente. Bot listo para recibir comandos.');
       }
 
       if (connection === 'close') {
-        const statusCode = (lastDisconnect?.error as BoomLikeError | undefined)?.output?.statusCode;
+        const boomErr = lastDisconnect?.error as BoomLikeError | undefined;
+        const statusCode = boomErr?.output?.statusCode;
         const shouldReconnect = !stopped && statusCode !== DisconnectReason.loggedOut;
 
         logger.warn(
-          { statusCode, shouldReconnect },
+          {
+            statusCode,
+            reason: boomErr?.message,
+            data: boomErr?.data,
+            shouldReconnect,
+          },
           'Conexión con WhatsApp cerrada'
         );
 

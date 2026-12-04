@@ -5,7 +5,7 @@ import { BotError, type ParsedCommand, type VideoProbeMetadata } from '../types/
  * Parsea el texto de un mensaje y determina si corresponde a un comando válido del bot.
  *
  * Comandos soportados:
- * - `.s -stickersound//` (opcionalmente con `-trim` o `--trim`)
+ * - `.ss` / `.sonido` / `.s -stickersound//` (opcionalmente con `-trim` o `--trim`)
  * - `.s` (opcionalmente con `-trim` o `--trim`)
  * - `.help`
  * - `.ping`
@@ -30,24 +30,43 @@ export function parseCommand(rawText: string | null | undefined): ParsedCommand 
     return { name: 'info', raw: trimmed, trimRequested: false };
   }
 
+  const allowedTrimFlags = new Set(['-trim', '--trim', '-recortar']);
+
+  // Alias cortos para sticker con sonido: `.ss` y `.sonido`
+  if (
+    lower === '.ss' ||
+    lower.startsWith('.ss ') ||
+    lower === '.sonido' ||
+    lower.startsWith('.sonido ')
+  ) {
+    const firstSpace = trimmed.indexOf(' ');
+    const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace + 1).trim();
+    const lowerTokens = rest.length > 0 ? rest.split(/\s+/).map((t) => t.toLowerCase()) : [];
+
+    if (lowerTokens.every((t) => allowedTrimFlags.has(t))) {
+      return {
+        name: 'sticker-sound',
+        raw: trimmed,
+        trimRequested: lowerTokens.length > 0,
+      };
+    }
+    return null;
+  }
+
   if (lower === '.s' || lower.startsWith('.s ')) {
     const rest = trimmed.slice(2).trim();
     const tokens = rest.length > 0 ? rest.split(/\s+/) : [];
     const lowerTokens = tokens.map((t) => t.toLowerCase());
 
     const isSoundSticker = lowerTokens.includes('-stickersound//');
-    const trimRequested =
-      lowerTokens.includes('-trim') ||
-      lowerTokens.includes('--trim') ||
-      lowerTokens.includes('-recortar');
+    const trimRequested = lowerTokens.some((t) => allowedTrimFlags.has(t));
 
     if (isSoundSticker) {
       return { name: 'sticker-sound', raw: trimmed, trimRequested };
     }
 
     // Solo aceptar `.s` sin argumentos desconocidos (o con -trim)
-    const allowedSilentFlags = new Set(['-trim', '--trim', '-recortar']);
-    if (lowerTokens.every((t) => allowedSilentFlags.has(t))) {
+    if (lowerTokens.every((t) => allowedTrimFlags.has(t))) {
       return { name: 'sticker', raw: trimmed, trimRequested };
     }
   }

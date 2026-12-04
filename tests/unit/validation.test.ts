@@ -14,7 +14,22 @@ import {
 } from '../../src/utils/validation.js';
 
 describe('parseCommand', () => {
-  it('reconoce .s -stickersound// y flag -trim', () => {
+  it('reconoce .ss, .sonido, .s -stickersound// y flag -trim', () => {
+    expect(parseCommand('.ss')).toEqual({
+      name: 'sticker-sound',
+      raw: '.ss',
+      trimRequested: false,
+    });
+    expect(parseCommand('.ss -trim')).toEqual({
+      name: 'sticker-sound',
+      raw: '.ss -trim',
+      trimRequested: true,
+    });
+    expect(parseCommand('.sonido')).toEqual({
+      name: 'sticker-sound',
+      raw: '.sonido',
+      trimRequested: false,
+    });
     expect(parseCommand('.s -stickersound//')).toEqual({
       name: 'sticker-sound',
       raw: '.s -stickersound//',
